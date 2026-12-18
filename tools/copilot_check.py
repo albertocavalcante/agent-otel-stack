@@ -21,7 +21,9 @@ Run it deliberately, like `just pins`.
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeGuard
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
@@ -32,7 +34,7 @@ GATE = "copilot-check"
 PREFIX = "github.copilot.chat.otel."
 DOC = "docs/02-copilot.md"
 ENV = "otel/env/copilot-vscode.env"
-TABLE_ANCHOR = "All eleven keys, prefix"
+TABLE_ANCHOR = "keys, prefix `github.copilot.chat.otel.`"
 
 # The doc table abbreviates types; the manifest uses JSON Schema names.
 TYPE_ALIASES = {"bool": "boolean", "int": "integer"}
@@ -44,16 +46,16 @@ NUMBER_WORDS = {
 }  # fmt: skip
 
 
-def literal(raw: str):
+def literal(raw: str, *, decode: Callable[[str], object] = json.loads) -> object:
     """Parse a documented table cell into the value the manifest would hold."""
     raw = raw.strip().strip("`").strip()
     try:
-        return json.loads(raw)
+        return decode(raw)
     except ValueError:
         return raw
 
 
-def same(a, b) -> bool:
+def same(a: object, b: object) -> bool:
     """Compare by serialisation, not by ==.
 
     Python holds 0 == False == 0.0, so a documented default of 0 would match a
@@ -63,25 +65,64 @@ def same(a, b) -> bool:
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
-def real_settings(manifest: Path) -> tuple[dict, str]:
+Settings = dict[str, dict[str, object]]
+Table = dict[str, tuple[str, str]]
+
+
+def is_array(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def is_record(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def record(value: object) -> dict[str, object]:
+    if not is_record(value):
+        raise ValueError("expected a manifest object")
+    result: dict[str, object] = {}
+    for name, item in value.items():
+        if not isinstance(name, str):
+            raise ValueError("invalid manifest key")
+        result[name] = item
+    return result
+
+
+def matches_type(label: str, kind: object) -> bool:
+    """A JSON Schema type array lists alternatives in arbitrary order."""
+    expected = {TYPE_ALIASES.get(t, t) for t in label.split(" or ")}
+    if isinstance(kind, str):
+        return expected == {kind}
+    if not is_array(kind):
+        return False
+    actual: set[str] = set()
+    for item in kind:
+        if not isinstance(item, str) or item in actual:
+            return False
+        actual.add(item)
+    return expected == actual
+
+
+def real_settings(
+    manifest: Path, *, decode: Callable[[str], object] = json.loads
+) -> tuple[Settings, str]:
     """Every PREFIX key the installed build declares, plus its version."""
-    with manifest.open(encoding="utf-8") as handle:
-        doc = json.load(handle)
+    doc = record(decode(manifest.read_text(encoding="utf-8")))
 
-    blocks = doc.get("contributes", {}).get("configuration") or []
-    if isinstance(blocks, dict):
-        blocks = [blocks]
+    section = record(doc.get("contributes", {})).get("configuration", [])
+    blocks = section if is_array(section) else [section]
 
-    real = {}
+    real: Settings = {}
     for block in blocks:
-        for key, spec in (block or {}).get("properties", {}).items():
+        for key, spec in record(record(block).get("properties", {})).items():
             if key.startswith(PREFIX):
-                real[key[len(PREFIX) :]] = spec
+                real[key[len(PREFIX) :]] = record(spec)
 
-    return real, doc.get("version", "unknown")
+    version = doc.get("version")
+    return real, version if isinstance(version, str) else "unknown"
 
 
-def documented_settings() -> tuple[dict, str | None]:
+def documented_settings() -> tuple[Table, str | None]:
     """The doc table's keys mapped to (type, default), plus its anchor line.
 
     The table is the only place carrying documented DEFAULTS. The env file
@@ -93,7 +134,7 @@ def documented_settings() -> tuple[dict, str | None]:
     if start is None:
         return {}, None
 
-    documented = {}
+    documented: Table = {}
     for line in lines[start:]:
         if not line.startswith("|"):
             if documented:
@@ -116,14 +157,15 @@ def configured_settings() -> set[str]:
     return set(pattern.findall(text))
 
 
-def compare(real: dict, version: str, documented: dict, anchor: str | None,
-            env_keys: set[str]) -> list[str]:  # fmt: skip
-    errors = []
+def compare(
+    real: Settings, version: str, documented: Table, anchor: str | None, env_keys: set[str]
+) -> list[str]:
+    errors: list[str] = []
 
     if anchor is None:
         errors.append(
             f"{DOC} no longer contains the settings table anchored on "
-            f"'{TABLE_ANCHOR}' — this gate cannot find what to check"
+            + f"'{TABLE_ANCHOR}' — this gate cannot find what to check"
         )
 
     for key in sorted(set(documented) - set(real)):
@@ -139,7 +181,7 @@ def compare(real: dict, version: str, documented: dict, anchor: str | None,
     for key in sorted(set(real) - env_keys):
         errors.append(
             f"the installed {version} build defines '{PREFIX}{key}', "
-            f"which is missing from the settings snippet in {ENV}"
+            + f"which is missing from the settings snippet in {ENV}"
         )
 
     # Both directions. A key withdrawn upstream but left in the snippet is
@@ -152,32 +194,30 @@ def compare(real: dict, version: str, documented: dict, anchor: str | None,
     for key in sorted(set(documented) & set(real)):
         doc_type, doc_default = documented[key]
         spec = real[key]
-        want_type = TYPE_ALIASES.get(doc_type, doc_type)
-        if want_type != spec.get("type"):
+        if not matches_type(doc_type, spec.get("type")):
             errors.append(
                 f"'{PREFIX}{key}' is documented as type {doc_type} but the "
-                f"installed build declares {spec.get('type')}"
+                + f"installed build declares {spec.get('type')}"
             )
-        if not same(literal(doc_default), spec.get("default")):
+        if "default" not in spec or not same(literal(doc_default), spec.get("default")):
             errors.append(
                 f"'{PREFIX}{key}' is documented with default {doc_default} "
-                f"but the installed build defaults to {json.dumps(spec.get('default'))}"
+                + f"but the manifest default is {json.dumps(spec.get('default', 'missing'))}"
             )
 
-    # The prose count is part of the claim. A twelfth key plus an updated table
-    # would otherwise leave "All eleven keys" false and this gate green.
+    # The prose count can lag behind the table. Compare whole words.
     expected = NUMBER_WORDS.get(len(real))
-    if anchor is not None and expected and expected not in anchor.lower():
+    if anchor is not None and expected and expected not in anchor.lower().split():
         errors.append(
             f"{DOC} says '{anchor.strip()}' but the installed {version} build "
-            f"defines {len(real)} keys ({expected})"
+            + f"defines {len(real)} keys ({expected})"
         )
 
     return errors
 
 
 def main() -> int:
-    report.enter_repo_root()
+    _ = report.enter_repo_root()
 
     try:
         ext_dir = copilot.ext_dir()
