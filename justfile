@@ -47,6 +47,7 @@ copilot-check:
 # Run the gates' own self-tests
 test:
     @./tools/test_tools.py
+    @python3 tools/test_copilot_schema.py
 
 # Static-analyse every shell script
 lint:

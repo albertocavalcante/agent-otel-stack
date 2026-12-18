@@ -8,13 +8,13 @@ cd "$(repo_root)"
 # The extensionless `justfile` and the YAML configs are easy to leave outside a
 # gate like this; `*.env` is where an OTLP auth header would actually get pasted.
 #
-# grep -r does not read .gitignore, so the excludes have to be explicit.
+# A linked worktree has a .git pointer file instead of a metadata directory.
+# Both are private Git metadata outside the publishable files.
 rc=0
 grep -rInE "$LEAK_PATTERN" \
-  --exclude-dir='.venv' --exclude-dir='.git' \
+  --exclude-dir='.venv' --exclude-dir='.git' --exclude='.git' \
   --exclude-dir='__pycache__' --exclude-dir='.pytest_cache' --exclude-dir='.ruff_cache' \
-  --include='*' \
-  --include='*.toml' --include='*.yaml' --include='*.yml' --include='justfile' . || rc=$?
+  . || rc=$?
 
 # grep: 0 = matched, 1 = no match, 2+ = it could not do its job. Only 1 is clean.
 case "$rc" in

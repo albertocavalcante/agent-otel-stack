@@ -278,21 +278,33 @@ back any replay can reach.
 
 ## VS Code settings
 
-All eleven keys, prefix `github.copilot.chat.otel.`, every one tagged `advanced`.
+Settings, types, defaults and scope rechecked against the bundled Copilot 0.76.0
+manifest in VS Code 1.148.0. The runtime observations above retain their original
+version and date.
+
+All twelve keys, prefix `github.copilot.chat.otel.`, every one tagged `advanced`.
 
 | Setting | Type | Default | Values and notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Requires window reload — as do all ten below |
+| `enabled` | bool | `false` | Reload the window after enabling |
 | `exporterType` | string | `otlp-http` | `otlp-http`, `otlp-grpc`, `console`, `file` |
 | `protocol` | string | `""` | `""`, `http/json`, `http/protobuf`, `grpc`. **Empty means `http/json`** |
 | `otlpEndpoint` | string | `http://localhost:4318` | Base URL; the exporter appends the signal path |
 | `captureContent` | bool | `false` | **Not reliably enforced**, see [03-privacy.md](03-privacy.md) |
+| `captureIdentity` | bool or null | `null` | Account name, OS username and hostname. Independent of content capture. |
 | `headers` | object | `{}` | `{ "key": "value" }` onto the OTLP exporter. **Contains credentials** |
 | `serviceName` | string | `""` | `service.name` resource attribute |
 | `resourceAttributes` | object | `{}` | Extra resource attributes, merged per key with the env var |
 | `maxAttributeSizeChars` | int | `0` | `0` **disables** truncation — see below |
 | `outfile` | string | `""` | JSON-lines path. **Non-empty overrides `exporterType` to `file`** |
 | `dbSpanExporter.enabled` | bool | `false` | SQLite span store. **Enables OTel by itself** |
+
+Set `captureIdentity` to `false` alongside `captureContent` in a privacy-sensitive
+setup. A null preference defaults to off. `COPILOT_OTEL_CAPTURE_IDENTITY`
+overrides the personal setting. An explicit enterprise policy
+(`CopilotOtelCaptureIdentity`) takes priority over both. According to the
+extension manifest, enabling identity needs a reload. An effective denial applies
+to subsequent exports immediately. Check a synthetic event before sending live data.
 
 Settings landed in **VS Code 1.119** (2026-05-06); `headers`, `protocol`,
 `serviceName`, `resourceAttributes` and `maxAttributeSizeChars` arrived later.
@@ -317,7 +329,7 @@ only.
 
 Precedence: enterprise policy → environment variable → user setting → default.
 
-### Scope is `application` on all eleven
+### Scope is `application` on all twelve
 
 Workspace and folder settings **cannot** set them, which is the structural fix
 for the pre-1.123.1 defect where a cloned repo could flip `enabled`,
